@@ -152,7 +152,7 @@ async def test_roundtrip_resume_progress_and_source_unchanged(tmp_path):
     assert sorted(p.name for p in tmp_path.iterdir()) == ["download.encrypted", "opaque.encrypted"]
 
 
-async def test_retry_lost_ack_and_current_claim_per_request(tmp_path):
+async def test_retry_lost_ack_and_current_claim_per_request(tmp_path, pauses):
     data = b"encrypted bytes"
     service, current = Service(data), dict(CLAIM)
     once = False
@@ -174,14 +174,27 @@ async def test_retry_lost_ack_and_current_claim_per_request(tmp_path):
     assert service.puts == [0] and service.saved == {0}
 
 
+@pytest.fixture
+def pauses(monkeypatch):
+    delays = []
+
+    async def advance(seconds):
+        if seconds:
+            delays.append(seconds)
+
+    monkeypatch.setattr(module, "time", SimpleNamespace(monotonic=lambda: sum(delays)))
+    monkeypatch.setattr(module.asyncio, "sleep", advance)
+    return delays
+
+
 @pytest.mark.parametrize("status,error_type,body", [
     (401, OwnershipAuthenticationRejected, {}), (403, OwnershipAuthenticationRejected, {}),
     (409, OwnershipLost, {"error": "not_owned"}),
     (409, OwnershipUnavailable, {"error": "unexpected-secret"}),
-    (302, OwnershipUnavailable, {}), (503, OwnershipUnavailable, {}),
+    (302, OwnershipUnavailable, {}), (413, ArchiveRemoteError, {}), (503, OwnershipUnavailable, {}),
     (429, OwnershipUnavailable, {}),
 ])
-async def test_http_failures_redacted_and_retry_policy(status, error_type, body):
+async def test_http_failures_redacted_and_retry_policy(status, error_type, body, pauses):
     seen = []
 
     def handler(request):
@@ -192,9 +205,95 @@ async def test_http_failures_redacted_and_retry_policy(status, error_type, body)
     async with client:
         with pytest.raises(error_type) as captured:
             await transport.library()
-    assert len(seen) == (4 if status in {503, 429} else 1)
+    if status in {503, 429}:
+        assert 100 <= sum(pauses) <= 120 and 5 < len(seen) <= 20
+        assert 0 < pauses[0] < max(pauses) <= 30
+    else:
+        assert not pauses and len(seen) == 1
     assert "secret" not in str(captured.value) and "PPPPP" not in str(captured.value)
     assert all(r.url.host == "coordinator.test" for r in seen)
+
+
+async def test_part_retry_window_survives_connection_loss_and_throttling(tmp_path, pauses):
+    data = b"opaque"
+    service, progress = Service(data), []
+    attempts = []
+
+    def hook(request):
+        if request.method == "PUT":
+            attempts.append(request.content)
+            if sum(pauses) < 35:
+                raise httpx.ConnectError("offline")
+            if sum(pauses) < 75:
+                return httpx.Response(503)
+            if sum(pauses) < 95:
+                return httpx.Response(429)
+
+    service.hook = hook
+    transport, client = remote(service)
+    async with client:
+        result = await transport.upload_object(descriptor(tmp_path, data), key_id=KEY_ID, progress=progress.append)
+    assert result["object"]["state"] == "sealed" and attempts == [data] * (len(pauses) + 1)
+    assert 95 <= sum(pauses) <= 120 and pauses == sorted(pauses)
+    assert progress == [{"phase": "upload", "done": len(data), "total": len(data)}]
+
+
+async def test_retry_cancel_or_deadline_prevents_another_request(tmp_path, monkeypatch, pauses):
+    cancel = threading.Event()
+    calls = []
+
+    def handler(request):
+        calls.append(request)
+        return httpx.Response(503)
+
+    transport, client = remote(handler)
+    async with client:
+        budget = module._Budget()
+        budget.deadline = .01
+        with pytest.raises(ArchiveRemoteCancelled):
+            await transport.object_metadata(OBJECT, _budget=budget)
+        assert sum(pauses) <= .01 and len(calls) == 1
+
+        async def stop(seconds):
+            if seconds:
+                cancel.set()
+
+        monkeypatch.setattr(module.asyncio, "sleep", stop)
+        with pytest.raises(ArchiveRemoteCancelled):
+            await transport.upload_object(descriptor(tmp_path, b"opaque"), key_id=KEY_ID, cancel=cancel)
+        assert len(calls) == 2 and cancel.is_set()
+
+
+async def test_retry_policy_never_extends_commit_or_infers_refusal_after_lost_answer(pauses):
+    calls = []
+
+    def handler(request):
+        calls.append(request)
+        if len(calls) <= 5:
+            raise httpx.ReadError("lost answer")
+        return httpx.Response(409, json={"error": "not_owned_or_conflict"})
+
+    transport, client = remote(handler)
+    async with client:
+        with pytest.raises(OwnershipUnavailable):
+            await transport.commit(OBJECT, KEY_ID, 0, [])
+        assert len(calls) == 4 and sum(pauses) == pytest.approx(.6)
+        with pytest.raises(ArchiveRemoteError) as captured:
+            await transport.commit(OBJECT, KEY_ID, 0, [])
+        assert not captured.value.rejected and len(calls) == 6
+
+
+async def test_retry_policy_stops_if_the_conflict_body_is_interrupted(pauses):
+    class Broken(httpx.AsyncByteStream):
+        async def __aiter__(self):
+            yield b'{"error":'
+            raise httpx.ReadError("synthetic")
+
+    transport, client = remote(lambda req: httpx.Response(409, stream=Broken()))
+    async with client:
+        with pytest.raises(module.OwnershipResponseUnclear):
+            await transport.library()
+    assert not pauses
 
 
 @pytest.mark.parametrize("raw", [b"not json", b"[]", b'{"library":null,"library":null}',
@@ -405,7 +504,7 @@ async def test_ids_cannot_change_fixed_origin_or_paths(object_id):
     assert seen == []
 
 
-async def test_download_partial_stream_network_retry_is_not_appended_twice(tmp_path):
+async def test_download_partial_stream_network_retry_is_not_appended_twice(tmp_path, pauses):
     data = b"opaque" * (1024 * 1024 // 3)
     service, attempts = Service(data, sealed=True), 0
 

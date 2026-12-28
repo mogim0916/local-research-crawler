@@ -186,6 +186,19 @@ test("start, upload and cancel keep focus, preserve the password and poll across
   }
 });
 
+test("the release warning clears after a background retry even without a tunnel", async () => {
+  const result = {kind:"saved", message:"백업은 저장됐지만 사용 권한 반납을 계속 시도합니다.", at:at(1)};
+  const ui = await desktop({...solo, tunnel_checked:false, tunnel_ready:false,
+                            backup:{...idle, result, release_pending:true}});
+  assert.match(ui.el("backup-message").textContent, /계속/);
+  assert.equal(ui.el("backup-action").textContent, "지금 백업");
+  assert.deepEqual(ui.delays(), [10000]);
+  ui.state.backup = {...idle, result:{...result, message:"백업했습니다."}};
+  await ui.tick(10000);
+  assert.doesNotMatch(ui.el("backup-message").textContent, /계속/);
+  assert.deepEqual(ui.delays(), []);
+});
+
 test("a 409 is shown as text, and a retry during an older status request still gets a fresh poll", async () => {
   const ui = await desktop();
   const refusal = "백업할 수 없습니다. <img src='bad'> 🌱";

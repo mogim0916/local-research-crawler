@@ -676,8 +676,13 @@ def _inventory(root, budget, *, work=None, source_copies=None, temporaries=None)
             if not re.fullmatch(r"[0-9a-f]{2}", shard.name):
                 raise BundleError("Unknown data in originals; export refused without discarding it.")
             limit = None if temporaries is None else _MAX_TEMPORARIES - len(temporaries)
-            for _ in range(6):
+            for attempt in range(12):
                 budget.check()
+                if attempt:
+                    # Let a concurrent atomic rename finish without spinning on the shard.
+                    delay = min(.005 * 2 ** (attempt - 1), .05)
+                    time.sleep(min(delay, max(0, budget.deadline - time.monotonic())))
+                    budget.check()
                 scan = _scan_shard(_normal(shard.path), budget, _MAX_FILES - 2 - len(result), limit)
                 if scan is None:
                     continue

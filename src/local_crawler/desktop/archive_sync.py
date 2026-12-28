@@ -95,7 +95,7 @@ class ArchiveSync:
         self.settings, self.profile, self.manager = settings, profile_store, manager
         self.library = library or LibraryStore(Path(root), settings.db_path,
                                                 project_fingerprint(settings.db_path))
-        self.remote = remote or ArchiveRemote(connection, manager.claim_context)
+        self.remote = remote or ArchiveRemote(connection, manager.claim_context, self._check)
         self.seed = seed
         self._clock = clock
         self._cancel = threading.Event()
@@ -105,6 +105,7 @@ class ArchiveSync:
                       "done": 0, "total": 0, "conflict": False}
         self.state = None
         self.secret = None
+        self.redactor = None
         self.can_release = False
         self.saved = self.confirmed_at = None
         self.notice = ""
@@ -451,6 +452,8 @@ class ArchiveSync:
         self._hold()
         self.state, _ = await self._cpu(open_archive, self.library)
         credentials = self.profile.load_archive_credentials()
+        if credentials and self.redactor:
+            self.redactor.add(credentials.secret)
         head = await self.remote.library()
         self._check()
         if credentials is not None and self.seed and credentials.role == "replica":
@@ -467,6 +470,8 @@ class ArchiveSync:
                     self._allow_release(None)
                     raise ArchiveSyncError("최초 게시할 자료가 없습니다. 빈 보관함을 정본으로 만들지 않았어요.")
                 credentials = ArchiveCredentials(generate_archive_key(), "seed_candidate")
+                if self.redactor:
+                    self.redactor.add(credentials.secret)
                 self.profile.save_archive_credentials(credentials)
             if credentials.role != "seed_candidate":
                 if self.state["phase"] == "clean":

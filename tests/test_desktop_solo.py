@@ -275,6 +275,93 @@ async def test_keep_configured_key_and_never_probe_busy_port(tmp_path, private, 
     assert not attempts
 
 
+async def test_solo_tunnel_key_is_scoped_and_rotates_per_child(
+        tmp_path, private, imported, settings, monkeypatch, runtime):
+    started, children = asyncio.Queue(), []
+
+    class Tunnel:
+        running = True
+
+        def __init__(self, *_):
+            children.append(self)
+
+        async def start(self, key, port):
+            _, env = tunnel.tunnel_command(runtime, imported, key, port, tmp_path / "health")
+            started.put_nowait({"Authorization": env["CRAWLER_UPSTREAM_AUTHORIZATION"]})
+
+        def is_running(self):
+            return self.running
+
+        async def stop(self):
+            self.running = False
+            return True
+
+    monkeypatch.setattr(tunnel, "ManagedTunnel", Tunnel)
+    monkeypatch.setattr(host, "_RETRY_DELAYS", (0,))
+    solo = Solo(settings, tmp_path / "archive", private, imported)
+    app = host_at(tmp_path, settings, backend_port=0, solo=solo)
+    task = asyncio.create_task(app.run())
+    try:
+        await ready(app, task)
+        upstream = await asyncio.wait_for(started.get(), 3)
+        local = {"Authorization": "Bearer " + private.load_or_create_api_key()}
+        assert upstream != local and app.redactor.contains_secret(upstream["Authorization"])
+        base = app.status()["local_api"]["base_url"]
+        async with httpx.AsyncClient(base_url=base, trust_env=False) as client:
+            for path in ("/v2/crawl/active", "/openapi.json", "/health"):
+                assert (await client.get(path, headers=local)).status_code == 200
+                assert (await client.get(path, headers=upstream)).status_code == 401
+            for path in ("/api/crawl-jobs/list", "/mcp%2f..%2fv2/scrape", "/mcp/%2e%2e/api/document",
+                         "/mcp//api", "/mcp/%252e%252e%252f", "/mcp%5c..%5cv2", "/mcp-other"):
+                assert (await client.post(path, headers=upstream, json={})).status_code == 401
+            assert (await client.get("/mcp", headers=upstream)).status_code == 307
+            assert (await client.get("/mcp/", headers=upstream | {"Origin": "null"})).status_code == 403
+            response = await client.post("/mcp/", headers=upstream | {"Accept": "application/json, text/event-stream"},
+                                         json={"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {}})
+            assert response.status_code == 200 and "tools" in response.text
+            mounted = httpx.ASGITransport(app=app.servers[0].config.app, root_path="/mcp")
+            async with httpx.AsyncClient(transport=mounted, base_url=base) as nested:
+                assert (await nested.get("/mcp/health", headers=upstream)).status_code == 401
+            children[0].running = False
+            new = await asyncio.wait_for(started.get(), 3)
+            assert new != upstream and new != local
+            assert (await client.get("/mcp", headers=upstream)).status_code == 401
+            assert (await client.get("/mcp", headers=new)).status_code == 307
+    finally:
+        app.shutdown()
+        await asyncio.wait_for(task, 10)
+
+
+@pytest.mark.parametrize("system", [False, True])
+async def test_solo_tunnel_cancel_waits_for_finalizer_inside_shutdown_budget(
+        tmp_path, private, imported, settings, monkeypatch, system):
+    solo = Solo(settings, tmp_path / "archive", private, imported)
+    app = host_at(tmp_path, settings, solo=solo)
+    stopped, waits = asyncio.Event(), []
+    wait = asyncio.wait
+
+    async def child():
+        try:
+            await asyncio.Future()
+        finally:
+            await asyncio.sleep(0)
+            stopped.set()
+
+    async def expire_first(tasks, *, timeout):
+        waits.append(timeout)
+        if len(waits) == 1:
+            return set(), tasks
+        return await wait(tasks, timeout=timeout)
+
+    app._tunnel_task = asyncio.create_task(child())
+    await asyncio.sleep(0)
+    monkeypatch.setattr(host.asyncio, "wait", expire_first)
+    app.shutdown(system_shutdown=system)
+    await app._cleanup_resources()
+    assert stopped.is_set() and app._tunnel_task.done()
+    assert len(waits) == 2 and sum(waits) <= (.4 if system else 2)
+
+
 @pytest.mark.parametrize("stop_at", ["starting", "retry", "reconnected"])
 async def test_tunnel_lifecycle_is_independent_of_server(tmp_path, private, imported, settings, monkeypatch, stop_at):
     created = []
@@ -317,7 +404,7 @@ async def test_tunnel_lifecycle_is_independent_of_server(tmp_path, private, impo
     try:
         await ready(app, task)
         await asyncio.wait_for(first.wait(), 2)
-        assert app.status()["tunnel_checked"]
+        assert app.status()["tunnel_checked"] and app.status()["remote_connections_stop_with_app"]
         if stop_at != "starting":
             async with asyncio.timeout(3):
                 while not any("다시 시도" in text for text in app.status()["banners"]):
@@ -376,7 +463,7 @@ async def test_backoff_resets_after_ten_minutes_of_connection(tmp_path, private,
     monkeypatch.setattr(tunnel, "ManagedTunnel", Tunnel)
     monkeypatch.setattr(host, "time", Clock)
     monkeypatch.setattr(host, "_RETRY_DELAYS", Delays(host._RETRY_DELAYS))
-    await asyncio.wait_for(app._maintain_tunnel(settings), 3)
+    await asyncio.wait_for(app._maintain_tunnel(), 3)
     assert waits == [5, 15, 60, 300, 300, 5]
 
 
@@ -428,7 +515,7 @@ async def test_running_tunnel_checks_readiness_and_only_restarts_after_three_fai
         solo = Solo(settings, tmp_path / "archive", private, imported)
         app = host_at(tmp_path, settings, solo=solo)
         app.state.update(backend_port=1234, state="ready")
-        task = asyncio.create_task(app._maintain_tunnel(replace(settings, bearer_token="x" * 48)))
+        task = asyncio.create_task(app._maintain_tunnel())
         try:
             async with asyncio.timeout(8):
                 for i, response in enumerate([200, 503, 503, 200, 503, 503, 503], start=1):

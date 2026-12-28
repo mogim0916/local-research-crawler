@@ -313,18 +313,21 @@ async def test_app_recovers_old_claim_without_sending_and_stays_available(pc, tm
         await asyncio.wait_for(task, 10)
 
 
-async def test_offline_recovery_is_serialized_with_next_backup(pc, tmp_path, monkeypatch):
+async def test_new_backup_preempts_recovery_without_overlapping_claims(pc, tmp_path, monkeypatch):
     owner = ManagedExecution(pc.store, pc.store.load_settings(), "크롤러 PC", archive_mode=True)
     await owner.acquire()
     await owner.finish(quiesced=False)
-    entered, resume = asyncio.Event(), asyncio.Event()
+    entered, stopped = asyncio.Event(), asyncio.Event()
     request = SharedOwnership._request
 
     async def offline(self, action, body):
         if not entered.is_set():
             entered.set()
-            await asyncio.wait_for(resume.wait(), 10)
-            raise ConnectionError
+            try:
+                await asyncio.Future()
+            finally:
+                stopped.set()
+        assert stopped.is_set()
         return await request(self, action, body)
 
     monkeypatch.setattr(SharedOwnership, "_request", offline)
@@ -335,13 +338,10 @@ async def test_offline_recovery_is_serialized_with_next_backup(pc, tmp_path, mon
         await asyncio.wait_for(entered.wait(), 3)
         _write(app.owned_service, 1)
         pc.solo.start()
-        await asyncio.sleep(.05)
-        assert len(pc.remote.claims) == 1
-        resume.set()
+        await asyncio.wait_for(stopped.wait(), 2)
         await asyncio.wait_for(pc.solo.task, 15)
         assert pc.solo.result["kind"] == "saved" and pc.store.load_claim() is None
     finally:
-        resume.set()
         app.shutdown()
         await asyncio.wait_for(task, 10)
 

@@ -1239,6 +1239,7 @@ function statusDelay() {
   if (status?.archive_sync) return 500;
   if (!token) return 0;
   if (backupRunning()) return 1000;
+  if (status?.backup?.release_pending) return 10000;
   if (status?.solo && status.tunnel_checked) return status.tunnel_ready ? 30000 : 10000;
   return 0;
 }

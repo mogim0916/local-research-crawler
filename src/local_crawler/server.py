@@ -23,6 +23,7 @@ from fastapi.responses import JSONResponse
 from fastapi.security import HTTPBearer
 from fastapi import Depends
 from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, model_validator
+from starlette.routing import get_route_path
 
 from . import __version__
 from .config import MIB, Settings
@@ -378,13 +379,22 @@ def build_mcp_with_jobs(service: CrawlerService, crawl: CrawlTools, *, managed=F
     return mcp
 
 
+def _mcp_path(scope, path):
+    # ASGI has decoded the path once. Reject ambiguous separators and further decoding.
+    return ((path == "/mcp" or path.startswith("/mcp/"))
+            and not any(part in {".", ".."} for part in path.split("/"))
+            and not any(mark in path for mark in ("//", "\\", "%", "\x00"))
+            and b"%2f" not in (scope.get("raw_path") or b"").lower())
+
+
 class TokenMiddleware:
-    """Protect MCP, REST and docs with one configured bearer; no browser cross-origin use."""
-    def __init__(self, app, token: str, identity: BackendIdentity | None = None, body_limit=None):
+    """Protect all routes, with an optional second bearer scoped to the MCP mount."""
+    def __init__(self, app, token: str, identity: BackendIdentity | None = None, body_limit=None, mcp_token=None):
         self.app, self.token = app, token
         # path -> bytes; None: the route reads the body itself and bounds it.
         self._body_limit = body_limit or (lambda path: 65536)
         self._token_bytes = token.encode()
+        self._mcp_token = mcp_token
         self.identity = identity
 
     async def __call__(self, scope, receive, send):
@@ -400,7 +410,12 @@ class TokenMiddleware:
         headers = dict(scope.get("headers", []))
         authorization = headers.get(b"authorization", b"").decode("latin-1")
         scheme, _, supplied = authorization.partition(" ")
-        if scheme.lower() != "bearer" or not hmac.compare_digest(supplied.encode(), self._token_bytes):
+        path = get_route_path(scope)
+        authorized = hmac.compare_digest(supplied.encode(), self._token_bytes)
+        if not authorized and self._mcp_token and _mcp_path(scope, path):
+            current = self._mcp_token()
+            authorized = bool(current) and hmac.compare_digest(supplied.encode(), current.encode())
+        if scheme.lower() != "bearer" or not authorized:
             await JSONResponse({"error": "Bearer token required"}, status_code=401,
                                headers={"WWW-Authenticate": "Bearer"})(scope, receive, send)
             return
@@ -408,7 +423,7 @@ class TokenMiddleware:
             await JSONResponse({"error": "Browser-origin requests are disabled"}, status_code=403)(scope, receive, send)
             return
         # The APIs take small queries/URLs, except URL lists. Bound requests before decoding.
-        body, limit = bytearray(), self._body_limit(scope.get("path", ""))
+        body, limit = bytearray(), self._body_limit(path)
         if limit is None:
             await self.app(scope, receive, send)
             return
@@ -423,7 +438,7 @@ class TokenMiddleware:
             if not message.get("more_body", False):
                 break
         # JSON decoders otherwise discard repeated keys, including a second write permission.
-        path = scope.get("path", "").rstrip("/")
+        path = path.rstrip("/")
         if scope.get("method") == "POST" and (path in _PUBLIC_OPERATIONS or path == "/mcp"):
             try:
                 parse_json(body.decode("utf-8"), depth=32 if path == "/mcp" else 20)
@@ -856,7 +871,7 @@ class CrawlPageInput(Input):
 
 
 def create_http_app(settings: Settings, service: CrawlerService | None = None, *, admission=None,
-                    manager: CrawlManager | None = None) -> FastAPI:
+                    manager: CrawlManager | None = None, mcp_token=None) -> FastAPI:
     token = settings.require_http_token()
     service = service or CrawlerService(settings, allow_local_files=False)
     # Caller-injected services must also obey HTTP's local-file boundary.
@@ -903,7 +918,7 @@ def create_http_app(settings: Settings, service: CrawlerService | None = None, *
     if admission is not None:
         from .desktop.managed import OwnershipMiddleware
         app.add_middleware(OwnershipMiddleware, gate=admission)
-    app.add_middleware(TokenMiddleware, token=token, identity=identity, body_limit=request_limit)
+    app.add_middleware(TokenMiddleware, token=token, identity=identity, body_limit=request_limit, mcp_token=mcp_token)
     app.state.backend_identity = identity
     app.state.mcp = mcp
     app.state.v2 = v2

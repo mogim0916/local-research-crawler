@@ -14,10 +14,13 @@ import pytest
 
 from local_crawler import archive_bundle as core, archive_sync_bundle as codec
 from local_crawler.config import Settings
-from local_crawler.desktop import archive_sync
+from local_crawler.desktop import archive_sync, backup
+from local_crawler.desktop.archive_remote import ArchiveRemoteError
 from local_crawler.desktop.archive_sync import BACKUP_CONFLICT
 from local_crawler.desktop.backup import Solo
-from local_crawler.desktop.ownership import OwnershipAuthenticationRejected, OwnershipUnavailable, SharedOwnership
+from local_crawler.desktop.ownership import (
+    OwnershipAuthenticationRejected, OwnershipResponseUnclear, OwnershipUnavailable, SharedOwnership,
+)
 from local_crawler.desktop.verified_transport import ProxyError
 from local_crawler.service import CrawlerService
 from test_archive_sync import SECRET, _peer, _restart, _seed
@@ -325,6 +328,110 @@ async def test_saved_copy_counts_as_saved_when_the_claim_cannot_be_given_back(pc
     assert pc.store.load_claim() is None
 
 
+async def test_saved_backup_retries_in_background_without_publishing(pc, monkeypatch):
+    waits, proceed = asyncio.Queue(), asyncio.Event()
+    online = False
+    request = SharedOwnership._request
+
+    async def pause(seconds):
+        waits.put_nowait(seconds)
+        await proceed.wait()
+        proceed.clear()
+
+    async def offline(self, action, body):
+        if not online and (action == "release" or pc.remote.claims):
+            raise OwnershipUnavailable("synthetic")
+        return await request(self, action, body)
+
+    monkeypatch.setattr(backup, "sleep", pause)
+    monkeypatch.setattr(SharedOwnership, "_request", offline)
+    _write(pc.service, 1)
+    try:
+        message = await _run(pc.solo, "saved")
+        assert "저장" in message and "이 PC" in message and "계속" in message
+        uploads = list(pc.remote.uploads)
+        _write(pc.service, 2)
+        for attempt, delay in enumerate((60, 300, 900, 3600, 3600), 1):
+            assert await asyncio.wait_for(waits.get(), 2) == delay
+            assert pc.store.load_claim() and pc.solo.status()["result"]["message"] == message
+            online = attempt == 5
+            proceed.set()
+        async with asyncio.timeout(3):
+            while pc.store.load_claim():
+                await asyncio.sleep(0)
+        assert pc.remote.uploads == uploads and pc.remote.releases == [2]
+        assert pc.solo.status()["result"]["kind"] == "saved"
+        assert "계속" not in pc.solo.status()["result"]["message"]
+        assert waits.empty()
+    finally:
+        await pc.solo.close(False)
+
+
+async def test_startup_retries_in_background_and_close_preempts_recovery(pc, monkeypatch):
+    _write(pc.service, 1)
+    request = SharedOwnership._request
+
+    async def lost_release(self, action, body):
+        if action == "release":
+            raise OwnershipUnavailable()
+        return await request(self, action, body)
+
+    monkeypatch.setattr(SharedOwnership, "_request", lost_release)
+    await _run(pc.solo, "saved")
+    await pc.solo.close(False)
+    reopened = pc.reopen()
+    entered, paused, cancelled = asyncio.Event(), asyncio.Event(), asyncio.Event()
+    calls = []
+
+    async def offline(self, action, body):
+        calls.append(action)
+        if len(calls) == 1:
+            raise OwnershipUnavailable()
+        entered.set()
+        try:
+            await asyncio.Future()
+        finally:
+            cancelled.set()
+
+    async def pause(seconds):
+        assert seconds == 60
+        paused.set()
+
+    monkeypatch.setattr(backup, "sleep", pause)
+    monkeypatch.setattr(SharedOwnership, "_request", offline)
+    reopened.recover()
+    try:
+        await asyncio.wait_for(entered.wait(), 2)
+        assert paused.is_set() and calls == ["claim", "claim"]
+        assert "계속" in reopened.status()["result"]["message"]
+    finally:
+        await asyncio.wait_for(reopened.close(False), 1)
+    assert cancelled.is_set() and pc.store.load_claim()
+
+
+def test_archive_key_redacted(pc, tmp_path):
+    app = host_at(tmp_path, pc.settings, backend_port=0, solo=pc.solo)
+    assert app.redactor.clean("자료 " + SECRET) == "자료 [redacted]"
+
+
+async def test_upload_message_distinguishes_bad_answers_and_local_files(pc, monkeypatch):
+    _write(pc.service, 1)
+
+    async def fail(obj, **kwargs):
+        if error is OSError:
+            try:
+                raise OSError("synthetic path")
+            except OSError:
+                raise ArchiveRemoteError("synthetic") from None
+        raise error("synthetic")
+
+    monkeypatch.setattr(pc.remote, "upload_object", fail)
+    for error, label in ((OwnershipResponseUnclear, "응답"), (ArchiveRemoteError, "응답"), (OSError, "파일")):
+        message = await _run(pc.solo, "failed")
+        assert label in message and "인터넷" not in message and "synthetic" not in message
+        assert pc.store.load_claim() is None
+
+
 async def test_close_during_snapshot_waits_for_local_database(pc, monkeypatch):
     opened, release = threading.Event(), threading.Event()
     handles = []
@@ -457,6 +564,44 @@ def test_live_scan_has_a_retry_bound(tmp_path, monkeypatch):
     with pytest.raises(core.BundleError, match="settle"):
         core._inventory(root, core._Budget(None, None, 5, 0), temporaries=[])
     assert 1 < len(calls) < 20
+
+
+@pytest.mark.parametrize("stop", ["settled", "deadline", "cancel"])
+def test_busy_shard_waits_for_publication_inside_budget(tmp_path, monkeypatch, stop):
+    root = tmp_path / "originals"
+    data = "한국어 原文".encode()
+    digest = hashlib.sha256(data).hexdigest()
+    shard = root / digest[:2]
+    shard.mkdir(parents=True)
+    pending = shard / ".original-abc_0123"
+    pending.write_bytes(data)
+    final = shard / (digest + ".pdf")
+    pauses, cancelled = [], threading.Event()
+    original = core._original_entry
+
+    def publish(seconds):
+        pauses.append(seconds)
+        if stop == "cancel":
+            cancelled.set()
+        elif len(pauses) == 7:
+            pending.rename(final)
+
+    def busy(path):
+        if path == pending:
+            raise FileNotFoundError
+        return original(path)
+
+    monkeypatch.setattr(core, "_original_entry", busy)
+    monkeypatch.setattr(core, "time", SimpleNamespace(monotonic=lambda: sum(pauses), sleep=publish))
+    budget = core._Budget(cancelled, None, .001 if stop == "deadline" else 2, 0)
+    if stop == "settled":
+        assert core._inventory(root, budget) == {
+            f"originals/{shard.name}/{final.name}": {"size": len(data), "sha256": digest}}
+        assert len(pauses) == 7 and 0 < pauses[0] < pauses[-1] <= .1 and pauses == sorted(pauses)
+    else:
+        with pytest.raises(core.BundleCancelled):
+            core._inventory(root, budget)
+        assert len(pauses) == 1 and sum(pauses) <= budget.deadline
 
 
 async def test_disposable_files_only_in_own_work_and_job_directories(pc, tmp_path):
